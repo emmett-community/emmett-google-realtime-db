@@ -13,7 +13,6 @@ describe('wireRealtimeDBProjections', () => {
     mockEventStore = {
       appendToStream: jest.fn().mockResolvedValue({
         nextExpectedStreamVersion: BigInt(0),
-        globalPosition: BigInt(100),
       }),
     } as unknown as typeof mockEventStore;
 
@@ -335,7 +334,6 @@ describe('wireRealtimeDBProjections', () => {
     it('preserves result from original append', async () => {
       const expectedResult = {
         streamVersion: BigInt(5),
-        globalPosition: BigInt(999),
       };
 
       mockEventStore.appendToStream = jest

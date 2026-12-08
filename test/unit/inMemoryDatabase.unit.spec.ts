@@ -263,12 +263,94 @@ describe('In-memory Realtime Database', () => {
     });
   });
 
-  describe('not implemented', () => {
-    it('throws a clear error for listeners, queries and other event types', () => {
-      expect(() => database.ref('a').on('value', () => undefined)).toThrow(
+  describe('queries', () => {
+    beforeEach(async () => {
+      await database.ref('p').set({
+        c: { rank: 3 },
+        a: { rank: 1 },
+        d: { name: 'no rank' },
+        b: { rank: 2 },
+      });
+    });
+
+    const keysOf = async (query: {
+      once: (type: 'value') => Promise<{
+        forEach: (callback: (child: { key: string | null }) => void) => unknown;
+      }>;
+    }) => {
+      const keys: Array<string | null> = [];
+      (await query.once('value')).forEach((child) => {
+        keys.push(child.key);
+      });
+      return keys;
+    };
+
+    it('orders by a child, with the children without it first', async () => {
+      expect(await keysOf(database.ref('p').orderByChild('rank'))).toEqual([
+        'd',
+        'a',
+        'b',
+        'c',
+      ]);
+    });
+
+    it('filters and limits', async () => {
+      const ranked = database.ref('p').orderByChild('rank');
+
+      expect(await keysOf(ranked.startAt(2))).toEqual(['b', 'c']);
+      expect(await keysOf(ranked.equalTo(2))).toEqual(['b']);
+      expect(await keysOf(ranked.limitToLast(2))).toEqual(['b', 'c']);
+      expect(
+        await keysOf(database.ref('p').orderByKey().endAt('b').limitToFirst(1)),
+      ).toEqual(['a']);
+    });
+
+    it('pages with startAfter and endBefore, leaving the cursor out', async () => {
+      const ranked = database.ref('p').orderByChild('rank');
+
+      expect(await keysOf(ranked.startAfter(1, 'a').limitToFirst(2))).toEqual([
+        'b',
+        'c',
+      ]);
+      expect(await keysOf(ranked.endBefore(3, 'c').limitToLast(2))).toEqual([
+        'a',
+        'b',
+      ]);
+      expect(
+        await keysOf(database.ref('p').orderByKey().startAfter('b')),
+      ).toEqual(['c', 'd']);
+      expect(() => ranked.startAt(1).startAfter(2)).toThrow('already set');
+    });
+
+    it('reads an empty result as missing and keeps the location', async () => {
+      const snapshot = await database
+        .ref('p')
+        .orderByChild('rank')
+        .equalTo(9)
+        .get();
+
+      expect(snapshot.exists()).toBe(false);
+      expect(snapshot.val()).toBeNull();
+      expect(snapshot.key).toBe('p');
+    });
+
+    it('does not change the query it derives from', async () => {
+      const ranked = database.ref('p').orderByChild('rank');
+      ranked.limitToFirst(1);
+
+      expect(await keysOf(ranked)).toHaveLength(4);
+    });
+
+    it('refuses to filter without an orderBy, which would order by priority', () => {
+      expect(() => database.ref('p').startAt(1).once('value')).toThrow(
         'not implemented',
       );
-      expect(() => database.ref('a').orderByChild('x')).toThrow(
+    });
+  });
+
+  describe('not implemented', () => {
+    it('throws a clear error for listeners and other event types', () => {
+      expect(() => database.ref('a').on('value', () => undefined)).toThrow(
         'not implemented',
       );
       expect(() => database.ref('a').transaction((v: unknown) => v)).toThrow(

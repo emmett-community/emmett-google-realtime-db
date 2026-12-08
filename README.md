@@ -351,9 +351,41 @@ The fake follows the real database where projections break, instead of being a p
 - A `Date` that reaches the database is stored as nothing. Projections written with this library never hit it, because they write dates as strings.
 - Arrays are read back as arrays when their keys are dense integers, and as objects otherwise.
 - Supported: `ref`, `child`, `parent`, `root`, `key`, `set`, `update` (with path keys), `remove`, `push`, `once('value')`, `get`, `goOffline` and `goOnline` (no-ops), and snapshots with `val`, `exists`, `key`, `child`, `hasChild`, `hasChildren`, `numChildren`, `forEach` and `exportVal`.
-- Not implemented, they throw a clear error: listeners (`on`, `off`), queries (`orderByChild` and the like), `transaction`, `onDisconnect` and priorities.
+- Queries read with `once('value')` or `get`: `orderByKey`, `orderByValue`, `orderByChild`, `startAt`, `startAfter`, `endAt`, `endBefore`, `equalTo`, `limitToFirst` and `limitToLast`, in the order of the real database, with `forEach` following it. `startAfter` and `endBefore` with the value and the key of the last item read are how a list is paged by cursor. The fake needs no `.indexOn`, so it does not tell you that an index is missing.
+- Not implemented, they throw a clear error: listeners (`on`, `off`), `transaction`, `onDisconnect` and priorities (which includes `startAt`, `startAfter`, `endAt`, `endBefore` and `equalTo` without an `orderBy`).
 
 A conformance suite (`test/e2e/inMemoryDatabase.conformance.e2e.spec.ts`) runs the same operations against the Firebase emulator and the fake and requires the same results. When you need a behavior the fake does not have, add it together with a case in that suite.
+
+### Testing Rules and Indexes
+
+A query that needs an index (`.indexOn` in the security rules) still answers without it: the database sends the whole node and the SDK filters it in your process, writing only a warning. The in-memory database needs no index and gives no warning, so test the rules of a service against the emulator.
+
+1. Load the rules through `firebase.json`. The emulator applies them to the default instance, so connect to `<project id>-default-rtdb` (`databaseURL: http://<host>:<port>?ns=<project id>-default-rtdb`); another namespace keeps open rules.
+
+   ```json
+   {
+     "emulators": { "database": { "host": "0.0.0.0", "port": 9000 } },
+     "database": { "rules": "database.rules.json" }
+   }
+   ```
+
+2. Record the queries that ran without their index, and require none:
+
+   ```typescript
+   import { recordUnindexedQueries } from '@emmett-community/emmett-google-realtime-db/testing';
+
+   const recording = recordUnindexedQueries();
+   await listProducts(database, { limit: 20 });
+   recording.stop();
+
+   expect(recording.warnings).toEqual([]);
+   ```
+
+   Only a query with a limit or a range (`limitToFirst`, `startAt`, `equalTo` and the like) is warned about: a query that only orders reads the whole node anyway. The warning arrives with the answer, through `console.warn`, so wait a moment before stopping when the query ran in the background.
+
+3. To check that a client cannot read, connect a second app with `databaseAuthVariableOverride: null`, which acts as a client that is not signed in. The Admin SDK without it reads and writes everything, whatever the rules say.
+
+The suite `test/e2e/databaseRules.e2e.spec.ts` does these three steps.
 
 ### Running Package Tests
 

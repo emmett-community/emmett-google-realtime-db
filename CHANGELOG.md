@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-07
+
+### Added
+
+- `/testing`: the in-memory Realtime Database runs queries, `orderByKey`, `orderByValue`, `orderByChild`, `startAt`, `startAfter`, `endAt`, `endBefore`, `equalTo`, `limitToFirst` and `limitToLast`, so service tests can cover lists that are sorted, filtered and paged by cursor in the database. The conformance suite compares them with the Firebase emulator. Ordering by priority still throws.
+- `/testing`: `recordUnindexedQueries()` records the queries that ran without the `.indexOn` they need, from the warning of the SDK, so a test against the emulator can require that every query of a service finds its index. A suite against the emulator loads rules through `firebase.json` and covers a query with its index, one without it, and a client that is not signed in being denied. The README explains how a service tests its rules and indexes.
+
 ## [0.10.0] - 2026-11-09
 
 ### Added

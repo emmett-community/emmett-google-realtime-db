@@ -1,4 +1,13 @@
 import type { Database } from 'firebase-admin/database';
+import {
+  runQuery,
+  type QueryBound,
+  type QueryOrder,
+  type QueryParams,
+  type QueryValue,
+  type StoredNode,
+  type Tree,
+} from './inMemoryQuery';
 
 /**
  * In-memory fake of the Firebase Admin Realtime Database, for service tests
@@ -10,12 +19,13 @@ import type { Database } from 'firebase-admin/database';
  * (`test/e2e/inMemoryDatabase.conformance.e2e.spec.ts`) runs the same
  * operations against the emulator and the fake and compares the results.
  *
- * Not implemented (they throw): listeners, queries, transactions, priorities
- * and `onDisconnect`.
+ * Queries: `orderByKey`, `orderByValue`, `orderByChild`, `startAt`,
+ * `startAfter`, `endAt`, `endBefore`, `equalTo`, `limitToFirst` and
+ * `limitToLast`. Indexes are not needed.
+ *
+ * Not implemented (they throw): listeners, transactions, priorities and
+ * `onDisconnect`.
  */
-
-type Tree = Map<string, StoredNode>;
-type StoredNode = string | number | boolean | Tree;
 
 // The control characters are part of what the real database rejects in keys.
 // eslint-disable-next-line no-control-regex
@@ -129,6 +139,14 @@ const unsupported = (name: string) => (): never => {
   );
 };
 
+const assertValueEvent = (eventType: string): void => {
+  if (eventType !== 'value') {
+    throw new Error(
+      `once('${eventType}') is not implemented by the in-memory Realtime Database fake`,
+    );
+  }
+};
+
 const PUSH_CHARS =
   '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz';
 let lastPushTime = 0;
@@ -170,6 +188,7 @@ export class InMemoryDataSnapshot {
   constructor(
     node: StoredNode | undefined,
     readonly ref: InMemoryReference,
+    private readonly childOrder?: string[],
   ) {
     this.node = node === undefined ? undefined : cloneNode(node);
   }
@@ -217,7 +236,7 @@ export class InMemoryDataSnapshot {
   // Returns true when the callback stopped the iteration by returning true.
   forEach(callback: (child: InMemoryDataSnapshot) => boolean | void): boolean {
     if (!(this.node instanceof Map)) return false;
-    for (const key of orderedKeys(this.node)) {
+    for (const key of this.childOrder ?? orderedKeys(this.node)) {
       if (callback(this.child(key)) === true) return true;
     }
     return false;
@@ -316,11 +335,7 @@ export class InMemoryReference {
   }
 
   once(eventType: string = 'value'): Promise<InMemoryDataSnapshot> {
-    if (eventType !== 'value') {
-      throw new Error(
-        `once('${eventType}') is not implemented by the in-memory Realtime Database fake`,
-      );
-    }
+    assertValueEvent(eventType);
     return Promise.resolve(
       new InMemoryDataSnapshot(this.database.read(this.segments), this),
     );
@@ -334,18 +349,220 @@ export class InMemoryReference {
     return `/${this.segments.join('/')}`;
   }
 
+  orderByKey(): InMemoryQuery {
+    return this.query().orderByKey();
+  }
+
+  orderByValue(): InMemoryQuery {
+    return this.query().orderByValue();
+  }
+
+  orderByChild(path: string): InMemoryQuery {
+    return this.query().orderByChild(path);
+  }
+
+  startAt(value?: QueryValue, key?: string): InMemoryQuery {
+    return this.query().startAt(value, key);
+  }
+
+  startAfter(value?: QueryValue, key?: string): InMemoryQuery {
+    return this.query().startAfter(value, key);
+  }
+
+  endAt(value?: QueryValue, key?: string): InMemoryQuery {
+    return this.query().endAt(value, key);
+  }
+
+  endBefore(value?: QueryValue, key?: string): InMemoryQuery {
+    return this.query().endBefore(value, key);
+  }
+
+  equalTo(value: QueryValue, key?: string): InMemoryQuery {
+    return this.query().equalTo(value, key);
+  }
+
+  limitToFirst(count: number): InMemoryQuery {
+    return this.query().limitToFirst(count);
+  }
+
+  limitToLast(count: number): InMemoryQuery {
+    return this.query().limitToLast(count);
+  }
+
   on = unsupported('on()');
   off = unsupported('off()');
   transaction = unsupported('transaction()');
-  orderByChild = unsupported('orderByChild()');
-  orderByKey = unsupported('orderByKey()');
-  orderByValue = unsupported('orderByValue()');
-  limitToFirst = unsupported('limitToFirst()');
-  limitToLast = unsupported('limitToLast()');
-  startAt = unsupported('startAt()');
-  endAt = unsupported('endAt()');
-  equalTo = unsupported('equalTo()');
   onDisconnect = unsupported('onDisconnect()');
+
+  private query(): InMemoryQuery {
+    return new InMemoryQuery(this.database, this.segments, this, {});
+  }
+}
+
+// The combinations the real SDK rejects when the query is built
+const assertValidQuery = ({ order, start, end }: QueryParams): void => {
+  if (order?.by !== 'key') return;
+
+  for (const bound of [start, end]) {
+    if (bound === undefined) continue;
+    if (typeof bound.value !== 'string' || bound.key !== undefined) {
+      throw new Error(
+        'orderByKey() accepts only a string and no key in startAt(), startAfter(), endAt(), endBefore() and equalTo()',
+      );
+    }
+  }
+};
+
+const toBound = (
+  value: QueryValue,
+  key?: string,
+  exclusive = false,
+): QueryBound => {
+  const isValue =
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value));
+  if (!isValue) {
+    throw new Error(
+      'A query value must be a string, a finite number, a boolean or null',
+    );
+  }
+
+  if (key !== undefined && (key.length === 0 || INVALID_KEY.test(key))) {
+    throw new Error(`Invalid query key '${key}'`);
+  }
+
+  return {
+    value,
+    ...(key === undefined ? {} : { key }),
+    ...(exclusive ? { exclusive } : {}),
+  };
+};
+
+/** A query over the children of a location. Each call returns a new query. */
+export class InMemoryQuery {
+  constructor(
+    private readonly database: InMemoryRealtimeDatabase,
+    private readonly segments: string[],
+    readonly ref: InMemoryReference,
+    private readonly params: QueryParams,
+  ) {}
+
+  orderByKey(): InMemoryQuery {
+    return this.orderBy({ by: 'key' });
+  }
+
+  orderByValue(): InMemoryQuery {
+    return this.orderBy({ by: 'value' });
+  }
+
+  orderByChild(path: string): InMemoryQuery {
+    const childPath = parseChildPath(path);
+    if (childPath.length === 0) {
+      throw new Error(`Invalid path '${path}' in orderByChild()`);
+    }
+    return this.orderBy({ by: 'child', path: childPath });
+  }
+
+  startAt(value: QueryValue = null, key?: string): InMemoryQuery {
+    this.assertNoStart();
+    return this.with({ start: toBound(value, key) });
+  }
+
+  startAfter(value: QueryValue = null, key?: string): InMemoryQuery {
+    this.assertNoStart();
+    return this.with({ start: toBound(value, key, true) });
+  }
+
+  endAt(value: QueryValue = null, key?: string): InMemoryQuery {
+    this.assertNoEnd();
+    return this.with({ end: toBound(value, key) });
+  }
+
+  endBefore(value: QueryValue = null, key?: string): InMemoryQuery {
+    this.assertNoEnd();
+    return this.with({ end: toBound(value, key, true) });
+  }
+
+  equalTo(value: QueryValue, key?: string): InMemoryQuery {
+    this.assertNoStart();
+    this.assertNoEnd();
+    const bound = toBound(value, key);
+    return this.with({ start: bound, end: bound });
+  }
+
+  limitToFirst(count: number): InMemoryQuery {
+    return this.limit(count, 'first');
+  }
+
+  limitToLast(count: number): InMemoryQuery {
+    return this.limit(count, 'last');
+  }
+
+  once(eventType: string = 'value'): Promise<InMemoryDataSnapshot> {
+    assertValueEvent(eventType);
+
+    const { order, start, end } = this.params;
+    if (order === undefined && (start !== undefined || end !== undefined)) {
+      throw new Error(
+        'startAt(), startAfter(), endAt(), endBefore() and equalTo() without orderByKey(), orderByValue() or orderByChild() order by priority, which is not implemented by the in-memory Realtime Database fake',
+      );
+    }
+
+    const { node, keys } = runQuery(
+      this.database.read(this.segments),
+      this.params,
+    );
+    return Promise.resolve(new InMemoryDataSnapshot(node, this.ref, keys));
+  }
+
+  get(): Promise<InMemoryDataSnapshot> {
+    return this.once('value');
+  }
+
+  toString(): string {
+    return this.ref.toString();
+  }
+
+  on = unsupported('on()');
+  off = unsupported('off()');
+  orderByPriority = unsupported('orderByPriority()');
+
+  private with(params: QueryParams): InMemoryQuery {
+    const next = { ...this.params, ...params };
+    assertValidQuery(next);
+    return new InMemoryQuery(this.database, this.segments, this.ref, next);
+  }
+
+  private orderBy(order: QueryOrder): InMemoryQuery {
+    if (this.params.order !== undefined) {
+      throw new Error('A query accepts only one orderBy call');
+    }
+    return this.with({ order });
+  }
+
+  private limit(count: number, from: 'first' | 'last'): InMemoryQuery {
+    if (!Number.isInteger(count) || count <= 0) {
+      throw new Error('A query limit must be a positive integer');
+    }
+    if (this.params.limit !== undefined) {
+      throw new Error('A query accepts only one limit');
+    }
+    return this.with({ limit: { count, from } });
+  }
+
+  private assertNoStart(): void {
+    if (this.params.start !== undefined) {
+      throw new Error('The starting point of the query was already set');
+    }
+  }
+
+  private assertNoEnd(): void {
+    if (this.params.end !== undefined) {
+      throw new Error('The ending point of the query was already set');
+    }
+  }
 }
 
 // What `push()` returns: a reference that is also a promise of the reference.
