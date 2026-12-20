@@ -14,6 +14,8 @@ describe('wireRealtimeDBProjections - Observability', () => {
       appendToStream: jest.fn().mockResolvedValue({
         nextExpectedStreamVersion: BigInt(1),
       }),
+      readStream: jest.fn().mockResolvedValue({ events: [] }),
+      aggregateStream: jest.fn(),
     } as unknown as typeof mockEventStore;
 
     mockDatabase = {

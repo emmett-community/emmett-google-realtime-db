@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-20
+
+### Added
+
+- `wireRealtimeDBProjections` brings the read models of a stream up to date (`projectStream`) when `readStream`, `aggregateStream` or `appendToStream` of the wired event store fail with an `ExpectedVersionConflictError`, and then raises the same error. A caller that holds a version the store has left, from an `If-Match` header for example, reads the read models after the conflict, and the projections are written after the append commits, so a process that stopped in between left them at the earlier version: without this the caller read that earlier version again and met the same conflict. The error is handled once however many wrapped calls it crosses, and a failure of the catch up is logged as a warning and does not replace the conflict. Reads without an expected version and other errors do not touch the read models.
+- Tests: integration tests with Emmett's in-memory event store (each of the three calls, repeated conflicts, a read at the expected version, a read without one, a failing catch up, an error that is not a conflict) and an end to end test on the emulator.
+
+### Changed
+
+- The mocked event stores of the unit tests answer `readStream` and `aggregateStream`, as a real event store does.
+
 ## [0.11.0] - 2026-12-07
 
 ### Added
