@@ -13,6 +13,7 @@ Google Realtime Database inline projections for [Emmett](https://event-driven-io
 - ✅ **Idempotent** - Events already applied (by stream position) are skipped, so a replay does not change the read model
 - ✅ **No permanent gaps** - A projection left behind by a stopped process applies the events it missed with the next append of the stream
 - ✅ **Catch-up** - `projectStream` rebuilds the read models of a stream from its stored events when they were left behind
+- ✅ **Up to date after a conflict** - A version conflict on the wired event store brings the read models of that stream up to date before the error goes on
 - ✅ **Testing Utilities** - Helpers for projection validation and an in-memory Realtime Database for service tests
 - ✅ **Simple Integration** - Wire projections with a single function call
 
@@ -256,6 +257,12 @@ if (!details) {
   });
 }
 ```
+
+### Version conflicts
+
+A caller that holds a version of a stream that the event store has left, an `If-Match` header for example, gets an `ExpectedVersionConflictError` from `readStream`, `aggregateStream` or `appendToStream` of the wired event store. It usually reads the read models next, and the projections are written after the append commits, so a process that stopped in between left them at the earlier version: the caller would read that version again and meet the same conflict.
+
+`wireRealtimeDBProjections` prevents that. When one of the three calls fails with an `ExpectedVersionConflictError`, it brings the read models of that stream up to date with `projectStream` and then raises the same error. The catch up applies only the events the projections missed. A failure of it is logged as a warning and does not replace the conflict. A read without an expected version, and an error that is not a conflict, do not touch the read models.
 
 ## Examples
 

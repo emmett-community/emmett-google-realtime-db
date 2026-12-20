@@ -1,5 +1,9 @@
 import path from 'node:path';
-import type { EventStore } from '@event-driven-io/emmett';
+import {
+  ExpectedVersionConflictError,
+  getInMemoryEventStore,
+  type EventStore,
+} from '@event-driven-io/emmett';
 import admin from 'firebase-admin';
 import type { Database } from 'firebase-admin/database';
 import { GenericContainer, Wait } from 'testcontainers';
@@ -95,6 +99,39 @@ beforeEach(async () => {
 });
 
 describe('Realtime DB projections e2e', () => {
+  it('brings the read models up to date when a read fails on a stale version', async () => {
+    const streamId = 'stream-conflict';
+    const store = getInMemoryEventStore();
+    const commit = store.appendToStream.bind(store);
+    const wired = wireRealtimeDBProjections({
+      eventStore: store,
+      database: database as Database,
+      projections: [counterProjection],
+    });
+    const item = (itemId: string) => ({
+      type: 'ItemAdded',
+      data: { itemId, quantity: 1 },
+    });
+    const first = await wired.appendToStream(streamId, [item('item-1')]);
+    // An append that committed and stopped before the projections
+    await commit(streamId, [item('item-2'), item('item-3')]);
+
+    await expect(
+      wired.aggregateStream(streamId, {
+        evolve: (state: number) => state + 1,
+        initialState: () => 0,
+        read: { expectedStreamVersion: first.nextExpectedStreamVersion },
+      }),
+    ).rejects.toBeInstanceOf(ExpectedVersionConflictError);
+
+    const state = await getProjectionState<PersistedCounterState>(
+      database as Database,
+      'test-counter',
+      streamId,
+    );
+    expect(state?.count).toBe(3);
+  });
+
   it('persists projection state using handleInlineProjections', async () => {
     const streamId = 'stream-inline';
     const events = [itemAdded('item-1', 1, { position: BigInt(0) })];
